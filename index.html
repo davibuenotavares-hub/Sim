@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jeffrey's Shift - Masterpiece Edition</title>
+    <style>
+        * { box-sizing: border-box; touch-action: none; user-select: none; }
+        body { margin: 0; background: #000; color: #fff; font-family: 'Courier New', monospace; overflow: hidden; }
+        #game-view { position: relative; width: 100vw; height: 55vh; overflow: hidden; background: #3b4d7a; border-bottom: 4px solid #222; }
+        canvas { position: absolute; }
+        #hud { position: absolute; top: 10px; left: 10px; z-index: 50; text-shadow: 2px 2px #000; }
+        #minimap { position: absolute; top: 10px; right: 10px; width: 80px; height: 110px; border: 1px solid #fff; background: rgba(0,0,0,0.8); z-index: 50; }
+        #controls { height: 45vh; background: #111; display: grid; grid-template-columns: 1fr 1.2fr; padding: 10px; gap: 10px; }
+        .action-group { display: grid; grid-template-rows: 1fr 1fr; gap: 10px; }
+        .move-group { display: grid; grid-template-areas: ". up ." "left down right"; gap: 8px; }
+        .btn { background: #222; border: 2px solid #444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: bold; box-shadow: 0 4px #000; }
+        .btn:active { background: #444; transform: translateY(2px); box-shadow: 0 2px #000; }
+        .btn-e { background: #4b3621; border-color: #ffd700; color: #ffd700; }
+        .btn-f { background: #1a3a5a; border-color: #4682b4; color: #add8e6; }
+        .up { grid-area: up; } .down { grid-area: down; } .left { grid-area: left; } .right { grid-area: right; }
+        #qte-box { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 160px; height: 25px; border: 2px solid #fff; background: #000; display: none; z-index: 100; }
+        #qte-bar { position: absolute; left: 0; width: 8px; height: 100%; background: #fff; }
+        #qte-hit { position: absolute; left: 70px; width: 20px; height: 100%; background: #0f0; opacity: 0.6; }
+        #book { position: fixed; top: 5%; left: 5%; width: 90%; height: 45%; background: #fdf5e6; border: 8px solid #8b4513; color: #222; display: none; z-index: 200; padding: 15px; }
+        #dialog { position: absolute; bottom: 5px; left: 5%; width: 90%; background: rgba(0,0,0,0.9); border: 2px solid #fff; padding: 8px; display: none; z-index: 60; }
+    </style>
+</head>
+<body>
+
+<div id="game-view">
+    <canvas id="gameCanvas"></canvas>
+    <div id="hud">NOITE <span id="night-txt">1</span> | <span id="timer">01:20</span></div>
+    <canvas id="minimap" width="80" height="110"></canvas>
+    <div id="qte-box"><div id="qte-hit"></div><div id="qte-bar"></div></div>
+    <div id="dialog"><b id="speaker"></b>: <span id="msg"></span></div>
+    <div id="book" onclick="nextPage()"><h3 id="b-title"></h3><p id="b-text"></p><small id="b-page" style="position:absolute; bottom:10px; right:10px; color:#888;"></small></div>
+</div>
+
+<div id="controls">
+    <div class="action-group">
+        <div class="btn btn-e" onclick="interact()">INTERAGIR</div>
+        <div class="btn btn-f" onclick="toggleFlash()">LANTERNA</div>
+    </div>
+    <div class="move-group">
+        <div class="btn up" onclick="move('up')">UP</div>
+        <div class="btn left" onclick="move('left')">LEFT</div>
+        <div class="btn down" onclick="move('down')">DOWN</div>
+        <div class="btn right" onclick="move('right')">RIGHT</div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const mCanvas = document.getElementById('minimap');
+const mCtx = mCanvas.getContext('2d');
+
+const W = 600, H = 800;
+canvas.width = W; canvas.height = H;
+
+let player = { x: 300, y: 700, w: 25, h: 25, hide: false, flash: true, nightOver: false };
+let gameTime = 80, currentNight = 1, diaries = 0;
+let bookData = { title: "", pages: [], current: 0 };
+
+// Paredes baseadas no seu mapa
+const walls = [
+    {x: 0, y: 0, w: 180, h: 100}, {x: 420, y: 0, w: 180, h: 100},
+    {x: 480, y: 150, w: 120, h: 200}, {x: 290, y: 310, w: 160, h: 180},
+    {x: 310, y: 550, w: 290, h: 50}, {x: 310, y: 600, w: 60, h: 150}
+];
+
+// Três Lixeiras espalhadas como pedido
+const props = [
+    {x: 120, y: 110, type: 'lixo', col: '#95a5a6'}, // Local Original
+    {x: 520, y: 360, type: 'lixo', col: '#95a5a6'}, // Perto Sala Segurança
+    {x: 380, y: 700, type: 'lixo', col: '#95a5a6'}, // Perto Cozinha
+    {x: 20, y: 130, type: 'rosa', col: 'pink'},
+    {x: 140, y: 420, type: 'mesa', col: '#a06d92'},
+    {x: 470, y: 420, type: 'rosa', col: 'pink'},
+    {x: 540, y: 420, type: 'branco', col: 'white'},
+    {x: 450, y: 720, type: 'gold', col: 'gold'}
+];
+
+// Animatronics com Colisão e IA de Perseguição
+let anims = [
+    {id:'Freddy', x:50, y:50, col:'#4b3621', speed: 1.5, chase: false},
+    {id:'Bonnie', x:550, y:50, col:'#4b0082', speed: 3, angle: 0, chase: false},
+    {id:'Chica', x:100, y:50, col:'#ffff00', speed: 2, chase: false}
+];
+
+function checkWallCol(nx, ny, size=20) {
+    let col = false;
+    walls.forEach(w => { if(nx < w.x+w.w && nx+size > w.x && ny < w.y+w.h && ny+size > w.y) col = true; });
+    return col;
+}
+
+function updateAI() {
+    anims.forEach(a => {
+        let dist = Math.hypot(player.x - a.x, player.y - a.y);
+        
+        // Se entrar no campo de visão (ou estiver perto sem se esconder)
+        if(dist < 150 && !player.hide) {
+            a.chase = true;
+            if(Math.random() > 0.98) say("Jeffrey", "Barulhos de novo...");
+        } else {
+            a.chase = false;
+        }
+
+        let nextX = a.x, nextY = a.y;
+        if(a.chase) {
+            let dx = player.x - a.x, dy = player.y - a.y;
+            nextX += (dx / dist) * a.speed;
+            nextY += (dy / dist) * a.speed;
+        } else {
+            nextX += (Math.random() - 0.5) * 5;
+            nextY += (Math.random() - 0.5) * 5;
+        }
+
+        // Animatrônicos agora respeitam as paredes!
+        if(!checkWallCol(nextX, nextY, 15)) {
+            a.x = nextX; a.y = nextY;
+        }
+
+        // Bonnie Triângulo
+        if(a.id === 'Bonnie') a.angle += 0.04;
+    });
+}
+
+function draw() {
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,W,H);
+    let camX = Math.max(0, Math.min(player.x - window.innerWidth/2, W - window.innerWidth));
+    let camY = Math.max(0, Math.min(player.y - (window.innerHeight*0.55)/2, H - (window.innerHeight*0.55)));
+    ctx.translate(-camX, -camY);
+
+    ctx.fillStyle = "#3b4d7a"; ctx.fillRect(0,0,W,H);
+    walls.forEach(w => {
+        ctx.fillStyle = "#000"; ctx.fillRect(w.x, w.y, w.w, w.h);
+        ctx.strokeStyle = "#777"; ctx.lineWidth = 3; ctx.strokeRect(w.x+2, w.y+2, w.w-4, w.h-4);
+    });
+    props.forEach(p => {
+        ctx.fillStyle = p.col; ctx.fillRect(p.x, p.y, 45, 55);
+        ctx.strokeStyle = "#fff"; ctx.strokeRect(p.x, p.y, 45, 55);
+    });
+
+    anims.forEach(a => {
+        if(a.id === 'Bonnie') {
+            ctx.fillStyle = "rgba(255,0,0,0.2)";
+            ctx.beginPath(); ctx.moveTo(a.x, a.y);
+            ctx.arc(a.x, a.y, 130, a.angle-0.4, a.angle+0.4); ctx.fill();
+        }
+        ctx.fillStyle = a.col; ctx.beginPath(); ctx.arc(a.x, a.y, 15, 0, 7); ctx.fill();
+    });
+
+    if(!player.hide) {
+        ctx.fillStyle = "cyan"; ctx.fillRect(player.x, player.y, player.w, player.h);
+        if(player.flash) {
+            ctx.fillStyle = "rgba(255,255,200,0.15)";
+            ctx.beginPath(); ctx.arc(player.x+12, player.y+12, 120, 0, 7); ctx.fill();
+        }
+    }
+
+    updateAI();
+    drawMinimap();
+    requestAnimationFrame(draw);
+}
+
+function drawMinimap() {
+    mCtx.fillStyle = "#000"; mCtx.fillRect(0,0,80,110);
+    mCtx.fillStyle = "cyan"; mCtx.fillRect(player.x/7.5, player.y/7.5, 4, 4);
+}
+
+function move(d) {
+    if(player.hide && d !== 'down') return;
+    if(player.hide && d === 'down') { player.hide = false; say("Jeffrey", "Parece limpo..."); return; }
+    
+    let nx = player.x, ny = player.y, s = 25;
+    if(d==='up') ny -= s; if(d==='down') ny += s;
+    if(d==='left') nx -= s; if(d==='right') nx += s;
+
+    if(!checkWallCol(nx, ny, 25) && nx >= 0 && nx <= W-25 && ny >= 0 && ny <= H-25) {
+        player.x = nx; player.y = ny;
+    }
+    
+    // Se a noite acabou, liberar saída pela Entrada (topo central)
+    if(player.nightOver && player.y < 50 && player.x > 200 && player.x < 400) {
+        alert("Fim da Noite 1! Saindo...");
+        location.reload();
+    }
+}
+
+function interact() {
+    props.forEach(p => {
+        let dist = Math.hypot(player.x - p.x, player.y - p.y);
+        if(dist < 50) {
+            if(p.type === 'lixo') {
+                diaries++;
+                openBook("William Afton", ["Ivan... Elizabeth... Michael...", "O Michael restou, mas ele será o próximo a ver o que eu construí."]);
+            } else if(['mesa','rosa','branco'].includes(p.type)) {
+                startQTE();
+            }
+        }
+    });
+}
+
+function startQTE() {
+    document.getElementById('qte-box').style.display = 'block';
+    setTimeout(() => { document.getElementById('qte-box').style.display = 'none'; player.hide = true; say("Jeffrey", "Que medo..."); }, 1000);
+}
+
+function openBook(t, p) {
+    bookData = { title: t, pages: p, current: 0 };
+    document.getElementById('book').style.display = 'block';
+    updateBook();
+}
+
+function updateBook() {
+    document.getElementById('b-title').innerText = bookData.title;
+    document.getElementById('b-text').innerText = bookData.pages[bookData.current];
+    document.getElementById('b-page').innerText = `Pág ${bookData.current + 1}/${bookData.pages.length}`;
+}
+
+function nextPage() {
+    bookData.current++;
+    if(bookData.current >= bookData.pages.length) document.getElementById('book').style.display = 'none';
+    else updateBook();
+}
+
+function say(spk, m) {
+    document.getElementById('dialog').style.display = 'block';
+    document.getElementById('speaker').innerText = spk;
+    document.getElementById('msg').innerText = m;
+    setTimeout(() => document.getElementById('dialog').style.display = 'none', 3000);
+}
+
+function toggleFlash() { player.flash = !player.flash; }
+
+setInterval(() => {
+    if(gameTime > 0) {
+        gameTime--;
+        let m = Math.floor(gameTime/60), s = gameTime%60;
+        document.getElementById('timer').innerText = `${m}:${s<10?'0':''}${s}`;
+    } else if(!player.nightOver) {
+        player.nightOver = true;
+        say("Jeffrey", "O tempo acabou! Preciso sair pela porta da frente (Entrada)!");
+    }
+}, 1000);
+
+draw();
+say("Jeffrey", "...caramba esse lugar é bem mais assustador de noite né");
+</script>
+</body>
+  </html>
+  
